@@ -1,0 +1,36 @@
+# ОС и редакторы
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Go
+/*.test
+/*.out
+/*.prof
+/vendor/
+go.work
+go.work.sum
+
+# Общий CI платформы
+.bin/
+.task/
+.ci-out/
+.go/
+.golangci.yml
+
+# Локальное окружение и секреты
+.env
+.env.*
+!.env.example
+.envrc
+
+# Агенты и личное
+.scratch/
+.superpowers/
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Локальное для репозитория
