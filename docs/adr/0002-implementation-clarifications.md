@@ -20,3 +20,15 @@
 10. **Ожидание в тестах.** Реальное время ждут только там, где его не подменить: `WriteTimeout` сервера (`time.AfterFunc`, как в ядре), `Connect-Timeout-Ms` запроса. Опрос `Watch` — `testing/synctest`. Записи access-log и спаны ждут по сигналу записи, а не опросом.
 11. **`.gitignore`**: из раздела «Локальное для репозитория» убраны строки `2026-12-20-connect-design.md` и `kickoff.md` — первая без `/` скрыла бы перенесённую спецификацию в `docs/superpowers/specs/`; обе покрыты `.scratch/`.
 12. **CI модуля `examples/`** — те же временные меры, что в ядре до `go-platform-ci` v0.6.0 ([ADR 0004 `go-platform-httpserver`](https://github.com/a1exv1/go-platform-httpserver/blob/main/docs/adr/0004-examples-module-ci.md)): локальный `customManagers` в `renovate.json` для `examples/Taskfile.yml`, `task generate` в `examples/` после правки proto, `task tidy` в `examples/` к PR `[SECURITY]`.
+
+## Находки ревью (2026-12-20)
+
+Независимое ревью ветки до первого выпуска. Каждая находка закрыта тестом; все тесты проверены мутацией: с откатом исправления падают.
+
+13. **Ошибки потока.** connect-go сам создаёт локальные `*connect.Error` из внутренних ошибок: `read tcp <адрес пода>: i/o timeout` при медленном теле, `marshal message: …` при ошибке кодека. Шаг 1 перевода пропускал их клиенту как ошибки сервиса. Решение: перехватчик перевода оборачивает `ServerStream` и запоминает ошибки `Receive`, `Send`, `SendHeaders` (кроме `io.EOF`); найденная в них — код без сообщения, исходная — причиной. `InvalidArgument` и `ResourceExhausted` от `Receive` сохраняют сообщение: оно о данных клиента (`TestTransportErrorTextStripped`).
+14. **304** — успех только у Connect GET; иначе connect-go отдаёт `Unknown`, и итог — `UNKNOWN` (`TestNotModified`).
+15. **Ошибки транспорта до цепочки** (`Grpc-Timeout: 1n` при сквозном дедлайне с нулевым остатком, неверный таймаут, неизвестное сжатие) не давали итога: у gRPC — Info 200 без `code`. `Mount` оборачивает обработчики: флаг в ctx ставит перехватчик итога; если его нет, а в ответе есть `Grpc-Status`, итог и `rpc.*` — по нему (`TestTransportErrorOutcome`). Connect при такой ошибке отвечает не 200, ядро видит статус; `code` в access-log тогда нет — принятое ограничение.
+16. **Итог сверяется с ответом, а не только ответ.** Тесты перевода проверяют `code` и `err` в access-log: без этого подмену кода удалённой ошибки скрывал `scrubHandlerError` connect-go. Своя причина маппера не вытесняет исходную ошибку (`WithCause` соединяет обе).
+17. **Остановка стрима.** «Клиент получает Canceled» было неверно для `Watch`: grpchealth по отмене ctx возвращает nil. Документы говорят: ctx отменяется, код решает обработчик. `TestHealthOverNetwork` проверяет, что `Stop` с бюджетом 30s завершается быстро, то есть стрим закрыла отмена по `Stopping`, а не общая отмена перед дедлайном.
+18. **`Watch` неизвестного сервиса** не подписывается на опрос (`TestWatchUnknownServiceNoPoll`); `Check` внутри `Watch` с отменённым ctx не запускает проверки.
+19. **Пример**: ключ API сравнивается за постоянное время (`crypto/subtle`).

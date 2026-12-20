@@ -1,11 +1,15 @@
 package connectx_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"testing"
 
 	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -189,5 +193,80 @@ func TestUnknownProceduresBoundedCardinality(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("нет метрики http.server.request.duration")
+	}
+}
+
+// TestNotModified: 304 — успех только у Connect GET; в остальных протоколах
+// клиент получает Unknown, и итог должен это показать.
+func TestNotModified(t *testing.T) {
+	t.Parallel()
+	notModified := func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+		return nil, connecthttp.NewNotModifiedError()
+	}
+	t.Run("Connect GET", func(t *testing.T) {
+		t.Parallel()
+		e := startEnv(t, envConfig{methods: []connect.Method{unaryMethod(specGet, notModified)}})
+		_, err := callUnary(t.Context(), e.client(protoConnect, connecthttp.WithHTTPGet()), specGet, "x")
+		if !connecthttp.IsNotModifiedError(err) {
+			t.Fatalf("клиент: %v, want not modified", err)
+		}
+		rec := e.accessLog(t)
+		if rec["status"] != float64(304) || rec["level"] != "INFO" || rec["code"] != nil {
+			t.Errorf("access-log: %v", rec)
+		}
+	})
+	t.Run("gRPC", func(t *testing.T) {
+		t.Parallel()
+		e := startEnv(t, envConfig{methods: []connect.Method{unaryMethod(specGet, notModified)}})
+		_, err := callUnary(t.Context(), e.client(protoGRPC), specGet, "x")
+		if connect.CodeOf(err) != connect.CodeUnknown {
+			t.Fatalf("клиент: %v, want Unknown", err)
+		}
+		if rec := e.accessLog(t); rec["code"] != "UNKNOWN" || rec["level"] != "ERROR" {
+			t.Errorf("access-log: %v", rec)
+		}
+	})
+}
+
+// TestTransportErrorOutcome: ошибка gRPC, которую транспорт отдал до цепочки
+// перехватчиков (таймаут, сжатие), тоже видна ядру: код из grpc-status.
+func TestTransportErrorOutcome(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, header, value, code, level string
+	}{
+		{"истёкший таймаут", "Grpc-Timeout", "1n", "DEADLINE_EXCEEDED", "ERROR"},
+		{"неверный таймаут", "Grpc-Timeout", "abc", "INVALID_ARGUMENT", "WARN"},
+		{"неизвестное сжатие", "Grpc-Encoding", "foo", "UNIMPLEMENTED", "WARN"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := startEnv(t, envConfig{methods: []connect.Method{unaryMethod(specUnary, echo)}})
+			// Пустое сообщение gRPC: флаг сжатия 0, длина 0.
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.base+procUnary, bytes.NewReader(make([]byte, 5)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/grpc")
+			req.Header.Set("Te", "trailers")
+			req.Header.Set(tt.header, tt.value)
+			resp, err := h2cClient().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.Header.Get("Grpc-Status") == "" && resp.Trailer.Get("Grpc-Status") == "" {
+				t.Fatal("нет grpc-status")
+			}
+			rec := e.accessLog(t)
+			if rec["code"] != tt.code || rec["level"] != tt.level {
+				t.Errorf("access-log: %v, want code %s level %s", rec, tt.code, tt.level)
+			}
+			if attrs := spanAttrs(e.serverSpan(t)); attrs["rpc.status_code"] != tt.code || attrs["rpc.system.name"] != "grpc" {
+				t.Errorf("атрибуты спана: %v", attrs)
+			}
+		})
 	}
 }

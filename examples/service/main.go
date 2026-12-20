@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -142,7 +143,8 @@ func apiKeyInterceptor(key string) connect.ServerInterceptor {
 				return next(ctx, spec, stream)
 			}
 			info, ok := connect.CallInfoForServerContext(ctx)
-			if !ok || info.RequestHeader().Get("X-Api-Key") != key {
+			// Сравнение за постоянное время: время ответа не выдаёт префикс ключа.
+			if !ok || subtle.ConstantTimeCompare([]byte(info.RequestHeader().Get("X-Api-Key")), []byte(key)) != 1 {
 				return connect.NewError(connect.CodeUnauthenticated, "invalid api key")
 			}
 			return next(ctx, spec, stream)

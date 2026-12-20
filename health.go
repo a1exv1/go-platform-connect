@@ -151,13 +151,21 @@ func (c *healthChecker) polled(ctx context.Context) grpchealth.Status {
 			return st
 		}
 	}
+	if ctx.Err() != nil {
+		// Подписчик ушёл: ответ никто не прочтёт, прогон проверок не нужен.
+		return grpchealth.StatusNotServing
+	}
 	return c.ready(ctx)
 }
 
 // Watch реализует grpchealth.Watcher: подписывает onChange на общий опрос.
 // Первый подписчик запускает опрос, stop последнего останавливает его и ждёт
 // выхода горутины.
-func (c *healthChecker) Watch(_ context.Context, _ *grpchealth.CheckRequest, onChange func()) (func(), error) {
+func (c *healthChecker) Watch(_ context.Context, req *grpchealth.CheckRequest, onChange func()) (func(), error) {
+	if !c.knownService(req.Service) {
+		// SERVICE_UNKNOWN от проверок не зависит: опрос не нужен.
+		return func() {}, nil
+	}
 	c.mu.Lock()
 	id := c.nextID
 	c.nextID++

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +17,8 @@ import (
 	"connectrpc.com/connect/v2/connectproto"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	httpserver "github.com/a1exv1/go-platform-httpserver"
 
 	connectx "github.com/a1exv1/go-platform-connect"
 )
@@ -41,6 +44,8 @@ func TestErrorTranslation(t *testing.T) {
 			return connect.NewError(connect.CodeInternal, "storage is read-only")
 		case strings.Contains(err.Error(), "mapper-remote"):
 			return connect.NewError(connect.CodeAborted, "leak").WithRemote()
+		case strings.Contains(err.Error(), "own-cause"):
+			return connect.NewError(connect.CodeUnavailable, "try later").WithCause(errors.New("mapper cause"))
 		case strings.Contains(err.Error(), "mapper-panic"):
 			panic("mapper exploded")
 		}
@@ -52,6 +57,8 @@ func TestErrorTranslation(t *testing.T) {
 		wantCode connect.Code
 		wantMsg  string
 		detail   bool
+		// logErr — подстрока исходной ошибки в err access-log.
+		logErr string
 	}{
 		{
 			name: "локальная ошибка уходит с сообщением и деталями",
@@ -72,7 +79,7 @@ func TestErrorTranslation(t *testing.T) {
 			handler: func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
 				return nil, remoteErr()
 			},
-			wantCode: connect.CodeInternal,
+			wantCode: connect.CodeInternal, logErr: "shard-7",
 		},
 		{
 			name: "обёрнутая удалённая ошибка — Internal без сообщения",
@@ -103,7 +110,14 @@ func TestErrorTranslation(t *testing.T) {
 			handler: func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
 				return nil, fmt.Errorf("repo: %w", errDomain)
 			},
-			wantCode: connect.CodeNotFound, wantMsg: "order not found",
+			wantCode: connect.CodeNotFound, wantMsg: "order not found", logErr: "repo: orders: order not found",
+		},
+		{
+			name: "маппер со своей причиной — исходная ошибка тоже в access-log",
+			handler: func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+				return nil, errors.New("own-cause: db timeout")
+			},
+			wantCode: connect.CodeUnavailable, wantMsg: "try later", logErr: "own-cause: db timeout",
 		},
 		{
 			name: "маппер вернул Internal с сообщением — сообщение уходит",
@@ -167,6 +181,16 @@ func TestErrorTranslation(t *testing.T) {
 					if strings.Contains(err.Error(), secret) {
 						t.Errorf("клиенту ушло внутреннее %q: %v", secret, err)
 					}
+				}
+				// Итог в access-log совпадает с ответом: адаптер переводит сам, а
+				// не полагается на connect-go (удалённая ошибка — INTERNAL, а не
+				// код соседа).
+				rec := e.accessLog(t)
+				if want := strings.ToUpper(tt.wantCode.String()); rec["code"] != want {
+					t.Errorf("code в access-log %v, want %s", rec["code"], want)
+				}
+				if tt.logErr != "" && !strings.Contains(fmt.Sprint(rec["err"]), tt.logErr) {
+					t.Errorf("err в access-log %q: нет исходной ошибки %q", rec["err"], tt.logErr)
 				}
 			})
 		}
@@ -383,4 +407,65 @@ func TestOptionPanics(t *testing.T) {
 			fn()
 		})
 	}
+}
+
+// TestTransportErrorTextStripped: локальные *connect.Error, которые создаёт
+// сам connect-go из ошибок потока (marshal, чтение тела), уходят клиенту
+// кодом без сообщения: в нём бывает внутреннее (адрес пода, текст кодека).
+func TestTransportErrorTextStripped(t *testing.T) {
+	t.Parallel()
+	t.Run("marshal", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range allProtocols {
+			t.Run(string(p), func(t *testing.T) {
+				t.Parallel()
+				e := startEnv(t, envConfig{methods: []connect.Method{unaryMethod(specUnary,
+					func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+						return wrapperspb.String("bad \xff utf8"), nil
+					})}})
+				_, err := callUnary(t.Context(), e.client(p), specUnary, "x")
+				var ce *connect.Error
+				if !errors.As(err, &ce) || ce.Code() != connect.CodeInternal || ce.Message() != "" {
+					t.Fatalf("клиент: %v, want Internal без сообщения", err)
+				}
+				if rec := e.accessLog(t); !strings.Contains(fmt.Sprint(rec["err"]), "marshal") {
+					t.Errorf("err в access-log %v: нет текста транспорта", rec["err"])
+				}
+			})
+		}
+	})
+	t.Run("медленное тело", func(t *testing.T) {
+		t.Parallel()
+		e := startEnv(t, envConfig{
+			cfg:     httpserver.Config{ReadTimeout: 300 * time.Millisecond},
+			methods: []connect.Method{unaryMethod(specUnary, echo)},
+		})
+		conn, err := net.Dial("tcp", e.srv.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		// Тело короче Content-Length: сервер упирается в ReadTimeout.
+		_, err = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/proto\r\nContent-Length: 10\r\n\r\n\x0a\x01", procUnary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(conn)
+		resp := string(raw)
+		if strings.Contains(resp, "i/o timeout") || strings.Contains(resp, "127.0.0.1") {
+			t.Fatalf("клиенту ушёл текст транспорта:\n%s", resp)
+		}
+		if !strings.Contains(resp, `"deadline_exceeded"`) {
+			t.Fatalf("ответ без кода deadline_exceeded:\n%s", resp)
+		}
+	})
+	t.Run("ошибка данных клиента сохраняет сообщение", func(t *testing.T) {
+		t.Parallel()
+		e := startEnv(t, envConfig{methods: []connect.Method{unaryMethod(specUnary, echo)}})
+		_, err := callUnary(t.Context(), e.client(protoGRPC), specUnary, strings.Repeat("x", 4<<20+1))
+		var ce *connect.Error
+		if !errors.As(err, &ce) || ce.Code() != connect.CodeResourceExhausted || ce.Message() == "" {
+			t.Fatalf("клиент: %v, want ResourceExhausted с сообщением о размере", err)
+		}
+	})
 }

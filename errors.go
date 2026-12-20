@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"runtime/debug"
+	"sync"
 
 	"connectrpc.com/connect/v2"
 )
@@ -15,18 +17,86 @@ const mapperPanicMessage = "connect error mapper panic"
 
 // errorsInterceptor переводит ошибку обработчика в ответ клиенту. Возвращает
 // только *connect.Error, созданную сервисом, или код без сообщения: ни одна
-// внутренняя ошибка клиенту не уходит. Порядок шагов — спецификация, раздел
+// внутренняя ошибка клиенту не уходит, в том числе текст ошибок потока,
+// которые создаёт connect-go. Порядок шагов — спецификация, раздел
 // «Цепочка перехватчиков».
 func errorsInterceptor(o *options) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
-			err := next(ctx, spec, stream)
+			ts := &trackedStream{ServerStream: stream}
+			err := next(ctx, spec, ts)
 			if err == nil {
 				return nil
 			}
-			return translate(ctx, o, spec, err)
+			return translate(ctx, o, spec, ts.strip(err))
 		}
 	}
+}
+
+// trackedStream запоминает ошибки Receive и Send. Их создаёт connect-go из
+// внутренних ошибок (чтение тела, кодек): сообщение бывает с адресом пода или
+// текстом кодека, и клиенту уходит только код. Receive и Send могут идти
+// одновременно.
+type trackedStream struct {
+	connect.ServerStream
+
+	mu   sync.Mutex
+	errs []streamErr
+}
+
+type streamErr struct {
+	err     error
+	receive bool
+}
+
+func (s *trackedStream) Receive(msg any) error {
+	err := s.ServerStream.Receive(msg)
+	s.track(err, true)
+	return err //nolint:wrapcheck // ошибка потока возвращается как есть, перевод — в strip
+}
+
+func (s *trackedStream) Send(msg any) error {
+	err := s.ServerStream.Send(msg)
+	s.track(err, false)
+	return err //nolint:wrapcheck // ошибка потока возвращается как есть, перевод — в strip
+}
+
+func (s *trackedStream) SendHeaders() error {
+	err := s.ServerStream.SendHeaders()
+	s.track(err, false)
+	return err //nolint:wrapcheck // ошибка потока возвращается как есть, перевод — в strip
+}
+
+func (s *trackedStream) track(err error, receive bool) {
+	if err == nil || errors.Is(err, io.EOF) {
+		return
+	}
+	s.mu.Lock()
+	s.errs = append(s.errs, streamErr{err: err, receive: receive})
+	s.mu.Unlock()
+}
+
+// strip заменяет *connect.Error, пришедшую из потока, кодом без сообщения;
+// исходная ошибка остаётся причиной. Исключение — ошибки Receive о данных
+// самого клиента (InvalidArgument: не разобрать сообщение; ResourceExhausted:
+// превышен лимит): их сообщение клиенту полезно и внутреннего не содержит.
+func (s *trackedStream) strip(err error) error {
+	ce, ok := errors.AsType[*connect.Error](err)
+	if !ok || ce == nil || ce.IsRemote() {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, se := range s.errs {
+		if !errors.Is(err, se.err) {
+			continue
+		}
+		if se.receive && (ce.Code() == connect.CodeInvalidArgument || ce.Code() == connect.CodeResourceExhausted) {
+			return err
+		}
+		return connect.NewError(ce.Code(), "").WithCause(err) //nolint:wrapcheck // WithCause и есть обёртка
+	}
+	return err
 }
 
 func translate(ctx context.Context, o *options, spec connect.Spec, err error) error {
@@ -72,8 +142,8 @@ func mapError(ctx context.Context, o *options, spec connect.Spec, err error) (ma
 	if mapped == nil || mapped.IsRemote() {
 		return nil
 	}
-	if errors.Unwrap(mapped) == nil {
-		mapped = mapped.WithCause(err)
+	if !errors.Is(mapped, err) {
+		mapped = mapped.WithCause(err) // своя причина маппера сохраняется рядом
 	}
 	return mapped
 }

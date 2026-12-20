@@ -95,6 +95,7 @@ func mapError(_ context.Context, err error) *connect.Error {
 
 | Ошибка обработчика | Клиент получает |
 |---|---|
+| `*connect.Error` из `Receive`/`Send` потока (её создаёт connect-go: чтение тела, кодек) | код без сообщения; `InvalidArgument` и `ResourceExhausted` от `Receive` — с сообщением (оно о данных клиента) |
 | `*connect.Error` сервиса (`connect.NewError`, в том числе обёрнутая `%w`) | как есть: код, сообщение, детали |
 | удалённая `*connect.Error` (ответ исходящего вызова, `IsRemote`), в том числе обёрнутая | дальше по таблице: код и сообщение соседа не уходят |
 | `context.Canceled`/`DeadlineExceeded` или удалённая, когда отменён или истёк ctx **самого запроса** | `Canceled`/`DeadlineExceeded` по `ctx.Err()`, без сообщения |
@@ -102,7 +103,7 @@ func mapError(_ context.Context, err error) *connect.Error {
 | маппер вернул `*connect.Error` | она, даже с кодом `Internal` и сообщением: явное решение сервиса |
 | маппер вернул nil, удалённую ошибку или запаниковал; маппера нет | `Internal` без сообщения |
 
-Исходная ошибка остаётся причиной (`WithCause`) и попадает только в `err` access-log, например `internal: billing: context deadline exceeded`.
+Исходная ошибка остаётся причиной (`WithCause`, даже если у результата маппера своя) и попадает только в `err` access-log, например `internal: billing: context deadline exceeded`.
 
 ### Итог RPC
 
@@ -127,10 +128,14 @@ HTTP-эквивалент — из спецификации протокола C
 
 **Неизвестная процедура** известного сервиса проходит ту же цепочку (`Unimplemented`, Warn). Чтобы сырой путь не раздувал кардинальность, `rpc.method` — `_OTHER`, `http.route` и имя спана — шаблон сервиса (`/pkg.Svc/`); путь — только в атрибуте `rpc.method_original` и `path` access-log.
 
+**Ошибки транспорта до перехватчиков** (неверный или истёкший `Grpc-Timeout`, неизвестное сжатие) тоже дают итог: `Mount` берёт код из `Grpc-Status` ответа. Connect в таком случае отвечает HTTP-статусом не 200, ядро видит его, но поля `code` в access-log нет.
+
+**304** (`connecthttp.NewNotModifiedError`) — успех только у Connect GET; в остальных случаях клиент получает `Unknown`, итог — `UNKNOWN`.
+
 ## Стримы и остановка
 
 - `Mount` оборачивает стриминговые процедуры в `httpserver.LongLived`: `ReadTimeout` и `WriteTimeout` сервера (в HTTP/2 — на поток) их не обрывают. Унарные сохраняют защиту.
-- Ctx стрима отменяется, когда сервер начинает `Stop` (`httpserver.Stopping`): клиент получает `Canceled` и переподключается к другому поду (GOAWAY уже ушёл через `Drain`). Обработчик стрима должен следить за `ctx.Done()`.
+- Ctx стрима отменяется, когда сервер начинает `Stop` (`httpserver.Stopping`), и клиент переподключается к другому поду (GOAWAY уже ушёл через `Drain`). Обработчик стрима должен следить за `ctx.Done()`; код решает он: вернув ошибку ctx — `Canceled`, а `Watch` health завершается чисто (OK).
 - Унарные вызовы дорабатывают в бюджете `Stop`.
 - Bidi по HTTP/1.1 — 505 (поведение `connecthttp`); нужен h2c или HTTP/2.
 - Таймаут из заголовка клиента (`Connect-Timeout-Ms`, `Grpc-Timeout`) сверху ограничен только `WriteTimeout` сервера (для унарных).
@@ -139,9 +144,9 @@ HTTP-эквивалент — из спецификации протокола C
 
 `RegisterHealth(cs, h)` регистрирует `grpc.health.v1.Health`:
 
-- **`Check`**: пустой сервис и сервисы, зарегистрированные на `cs`, — `SERVING`, если `h.Ready(ctx).OK`, иначе `NOT_SERVING` (до `MarkStarted` и после `MarkShuttingDown`); прочие — `NotFound`. Каждый вызов — свежий прогон readiness-проверок.
+- **`Check`**: пустой сервис и сервисы, зарегистрированные на `cs`, — `SERVING`, если `h.Ready(ctx).OK`, иначе `NOT_SERVING` (до `MarkStarted` и после `MarkShuttingDown`); прочие — `NotFound` (в `Watch` — `SERVICE_UNKNOWN`, без опроса). Каждый вызов — свежий прогон readiness-проверок.
 - **`Watch`** нужен клиентам grpc-go с health-checking на стороне клиента (`healthCheckConfig`): `Unimplemented` они считают «проверка выключена» и шлют трафик на неготовый под. Подписчик сразу получает статус, затем только смену. Статус берётся из **одного общего опроса** `h.Ready` с интервалом `WithHealthPollInterval` (по умолчанию 5s): опрос идёт, только пока есть подписчики, и даёт один прогон проверок за интервал, сколько бы их ни было. Подписчик, пришедший между прогонами, получает последний результат (устаревание — не больше интервала).
-- **Остановка**: `MarkShuttingDown` (хук `OnShutdown`) сразу даёт подписчикам `NOT_SERVING`, без ожидания интервала; стрим `Watch` завершается в начале `Stop`.
+- **Остановка**: `MarkShuttingDown` (хук `OnShutdown`) сразу даёт подписчикам `NOT_SERVING`, без ожидания интервала; стрим `Watch` завершается (OK) в начале `Stop`.
 - `RegisterHealth` вызывается **до** `Mount`: процедуры, зарегистрированные позже, не смонтированы, и сервер ответит на них 404.
 
 ## Лимиты

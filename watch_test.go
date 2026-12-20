@@ -290,6 +290,28 @@ func TestWatchSubscribeUnsubscribeRace(t *testing.T) {
 	})
 }
 
+// TestWatchUnknownServiceNoPoll: подписка на неизвестный сервис не держит
+// опрос readiness: её статус SERVICE_UNKNOWN от проверок не зависит.
+func TestWatchUnknownServiceNoPoll(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		f.h.MarkStarted()
+		s, cancel := f.subscribe(t, "test.v1.Unknown")
+		synctest.Wait()
+		wantSent(t, s, "SERVICE_UNKNOWN")
+		for range 5 {
+			time.Sleep(pollInterval)
+		}
+		synctest.Wait()
+		if got := f.runs.Load(); got != 0 {
+			t.Errorf("прогонов %d, want 0", got)
+		}
+		cancel()
+		f.watch.Wait()
+	})
+}
+
 func TestCheck(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

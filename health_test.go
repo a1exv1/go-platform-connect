@@ -70,10 +70,17 @@ func TestHealthOverNetwork(t *testing.T) {
 					t.Fatalf("после MarkShuttingDown: %+v", ev)
 				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			// Бюджет Stop велик: если Watch держится до общей отмены ctx перед
+			// дедлайном, Stop вернётся через ~29s, а не сразу (стрим должен
+			// завершиться по Stopping в начале Stop).
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
+			stopStart := time.Now()
 			if err := e.srv.Stop(ctx); err != nil {
 				t.Fatalf("Stop: %v", err)
+			}
+			if d := time.Since(stopStart); d > 10*time.Second {
+				t.Fatalf("Stop занял %v: Watch не завершился по Stopping", d)
 			}
 			for _, ch := range events {
 				for ev := range ch { // канал закрывается: стрим завершён

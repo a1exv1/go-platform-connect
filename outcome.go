@@ -33,24 +33,27 @@ func outcomeInterceptor(reg *registry) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
 			err := next(ctx, spec, stream)
-			record(ctx, reg, spec, err)
+			markRecorded(ctx)
+			var protocol string
+			if info, ok := connect.CallInfoForServerContext(ctx); ok {
+				protocol = info.Protocol
+			}
+			record(ctx, reg.has(spec.Procedure), spec.Procedure, protocol, err)
 			return err
 		}
 	}
 }
 
-func record(ctx context.Context, reg *registry, spec connect.Spec, err error) {
-	var protocol string
-	if info, ok := connect.CallInfoForServerContext(ctx); ok {
-		protocol = info.Protocol
-	}
+// record сообщает итог ядру и пишет атрибуты rpc.* в спан. known — процедура
+// зарегистрирована на сервере (иначе rpc.method — _OTHER).
+func record(ctx context.Context, known bool, procedure, protocol string, err error) {
 	system := rpcSystem(protocol)
 
 	code := connect.Code(0)
 	o := httpserver.Outcome{Status: http.StatusOK}
 	switch {
 	case err == nil:
-	case connecthttp.IsNotModifiedError(err):
+	case notModified(ctx, protocol, err):
 		// Connect GET с условным запросом: 304 — успех, а не Unknown.
 		o.Status = http.StatusNotModified
 	default:
@@ -68,9 +71,9 @@ func record(ctx context.Context, reg *registry, spec connect.Spec, err error) {
 	if !span.IsRecording() {
 		return
 	}
-	name := strings.TrimPrefix(spec.Procedure, "/")
+	name := strings.TrimPrefix(procedure, "/")
 	method := semconv.RPCMethod(name)
-	if !reg.has(spec.Procedure) {
+	if !known {
 		method = semconv.RPCMethod(otherMethod)
 		span.SetAttributes(semconv.RPCMethodOriginal(name))
 	}
@@ -79,6 +82,16 @@ func record(ctx context.Context, reg *registry, spec connect.Spec, err error) {
 		method,
 		semconv.RPCStatusCode(statusCodeName(code, system)),
 	)
+}
+
+// notModified — ответ 304: connect-go отдаёт его только на Connect GET; в
+// остальных случаях клиент получает Unknown.
+func notModified(ctx context.Context, protocol string, err error) bool {
+	if protocol != connect.ProtocolNameConnect || !connecthttp.IsNotModifiedError(err) {
+		return false
+	}
+	info, ok := connecthttp.ServerInfoForContext(ctx)
+	return ok && info.HTTPMethod() == http.MethodGet
 }
 
 // rpcSystem — rpc.system.name по протоколу вызова: Connect — connectrpc,

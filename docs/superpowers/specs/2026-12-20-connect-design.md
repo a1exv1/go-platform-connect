@@ -72,9 +72,10 @@ func WithLogger(*slog.Logger) Option // nil — slog.Default()
 
 1. **outcome** — после вызова: `httpserver.SetOutcome(ctx, Outcome{Status: <HTTP-эквивалент кода>, Code: <код>, Err: <причина>, Level: <уровень>})`; в спан ядра (`trace.SpanFromContext`) — `rpc.system.name` (`connectrpc` или `grpc` по `CallInfo.Protocol`; gRPC-Web — `grpc`), `rpc.method` (`pkg.Svc/Method`; неизвестная процедура — `_OTHER` и `rpc.method_original` с путём), `rpc.status_code` (`"OK"`, `"NOT_FOUND"`…). Все в semconv v1.45 — Stable. Успех — `Code` пустой (`error.type` не ставится).
 2. **errors**:
+   0. `*connect.Error`, которую вернули `Receive`, `Send` или `SendHeaders` потока (connect-go создаёт её из внутренней ошибки: чтение тела, кодек), — код без сообщения, исходная — причиной: в сообщении бывает адрес пода или текст кодека. Исключение — `InvalidArgument` и `ResourceExhausted` от `Receive`: они о данных самого клиента и сообщение сохраняют;
    1. `*connect.Error`, найденный через `errors.As` и не помеченный `IsRemote`, — как есть (сообщение и детали автор задал сам). Удалённая ошибка (ответ исходящего вызова, в том числе обёрнутая `fmt.Errorf("billing: %w", err)`) считается необработанной и идёт дальше: код и сообщение соседнего сервиса клиенту не уходят. Адаптер проверяет это сам, не полагаясь на connect-go;
    2. ctx самого запроса отменён или истёк (`ctx.Err() != nil`), а ошибка — `context.Canceled`/`DeadlineExceeded` или удалённая — `CodeCanceled`/`CodeDeadlineExceeded` по `ctx.Err()` без сообщения. Те же ошибки при живом ctx запроса (таймаут исходящего вызова) — внутренний сбой: идут в маппер, иначе Internal;
-   3. маппер; результат не nil и не удалённый — уходит как есть, исходная ошибка — причиной (`WithCause`). Удалённый результат маппера — Internal (connect-go всё равно не отправил бы его). Паника маппера — Internal без сообщения, стек в лог;
+   3. маппер; результат не nil и не удалённый — уходит как есть, исходная ошибка — причиной (`WithCause`), даже если у результата своя причина. Удалённый результат маппера — Internal (connect-go всё равно не отправил бы его). Паника маппера — Internal без сообщения, стек в лог;
    4. иначе — `connect.NewError(CodeInternal, "")` с причиной; оригинал попадает в access-log через `Outcome.Err`.
 3. **recover** — паника → `CodeInternal` без сообщения; стек — в лог (Error); значение паники — в `Outcome.Err`. `http.ErrAbortHandler` не логируется и пробрасывается дальше: ядро обрывает поток.
 4. **`WithInterceptors`**.
@@ -86,10 +87,14 @@ func WithLogger(*slog.Logger) Option // nil — slog.Default()
 
 **Неизвестные процедуры.** Без обработчика `connect.Server` отвечает `Unimplemented` в обход перехватчиков: итога нет, у gRPC — 200 и Info. `NewServer` ставит `SetUnknownHandler`, и цепочка срабатывает. Кардинальность: имя спана и `http.route` — шаблон сервиса (`/pkg.Svc/`), `rpc.method` — `_OTHER`; сырой путь — только в `rpc.method_original` и `path` access-log.
 
+**Ошибки транспорта до цепочки.** Неверный или истёкший `Grpc-Timeout`/`Connect-Timeout-Ms`, неизвестное сжатие — connect-go отвечает до `Server.Call`, перехватчики не срабатывают. Для gRPC и gRPC-Web ответ — HTTP 200, поэтому `Mount` оборачивает обработчики: если цепочка итог не сообщила, а в ответе есть `Grpc-Status` (заголовок или трейлер), итог и атрибуты `rpc.*` выставляются по нему. Connect при такой ошибке отвечает HTTP-статусом не 200, и ядро видит сбой по статусу (`code` в access-log тогда нет).
+
+**304** — успех только у Connect GET (`connecthttp.NewNotModifiedError`); в остальных протоколах и методах клиент получает `Unknown`, и итог — `UNKNOWN`.
+
 ## Стримы и остановка
 
 - Таймауты сервера в HTTP/2 действуют на поток; `Mount` снимает их для стриминговых процедур через `httpserver.LongLived`.
-- ctx стрима отменяется, когда закрывается `httpserver.Stopping(ctx)`: клиент получает `Canceled` и переподключается к другому поду (GOAWAY уже ушёл через `Drain`). Унарные вызовы дорабатывают в бюджете `Stop`.
+- ctx стрима отменяется, когда закрывается `httpserver.Stopping(ctx)`, и клиент переподключается к другому поду (GOAWAY уже ушёл через `Drain`). Код, который он получит, решает обработчик: вернув ошибку ctx — `Canceled`; `Watch` health завершается чисто (OK). Унарные вызовы дорабатывают в бюджете `Stop`.
 - Запасной шаблон сервиса (`/pkg.Svc/`, неизвестные процедуры) — без `LongLived`.
 - Bidi по HTTP/1.x — 505 (поведение `connecthttp`).
 
@@ -97,7 +102,7 @@ func WithLogger(*slog.Logger) Option // nil — slog.Default()
 
 Клиенты grpc-go с health-checking на стороне клиента (`healthCheckConfig` в service config) подписываются на `Watch`, а не вызывают `Check`; `Unimplemented` на `Watch` grpc-go трактует как «проверка выключена» и шлёт трафик на под, который уже не готов. Поэтому `Watch` реализуется.
 
-- **`Check`**: пустой сервис и сервисы из `cs.Specs()` (собираются при первом вызове: к нему регистрация закончена) — SERVING, если `h.Ready(ctx).OK`, иначе NOT_SERVING; прочие — `NotFound` (в `Watch` — SERVICE_UNKNOWN).
+- **`Check`**: пустой сервис и сервисы из `cs.Specs()` (собираются при первом вызове: к нему регистрация закончена) — SERVING, если `h.Ready(ctx).OK`, иначе NOT_SERVING; прочие — `NotFound` (в `Watch` — SERVICE_UNKNOWN; такая подписка опрос не запускает).
 - **Через `grpchealth.Watcher`.** `grpchealth/v2` v2.1.0 сам ведёт цикл `Watch`: отправляет текущий статус сразу и на каждое `onChange` снова вызывает `Check` для каждого подписчика, отправляя только смену. Адаптер реализует `Watcher`: `onChange` зовёт общий опрос, а `Check`, вызванный внутри `Watch` (определяется по `connect.CallInfoForServerContext(ctx).Spec.Procedure`), отвечает из результата опроса, а не прогоном проверок. Унарный `Check` всегда вызывает `h.Ready`. Зависимость от устройства grpchealth v2.1.0 закреплена тестом.
 - **Один опрос на `RegisterHealth`**, общий для всех подписчиков: горутина запускается с первым подписчиком и останавливается с последним (stop ждёт её выхода); число проверок не растёт с числом клиентов. Интервал — `WithHealthPollInterval` (по умолчанию 5s; неположительное — паника; godoc: опрос гоняет readiness-проверки зависимостей только пока есть подписчики `Watch`).
 - **Свежесть.** Первый подписчик получает результат свежего прогона `h.Ready`; подписчик, пришедший между прогонами, — последний результат (устаревание не больше интервала опроса).
