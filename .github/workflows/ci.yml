@@ -22,7 +22,7 @@ concurrency:
 jobs:
   library:
     name: library
-    uses: a1exv1/go-platform-ci/.github/workflows/go-library.yml@v0.8.0
+    uses: a1exv1/go-platform-ci/.github/workflows/go-library.yml@v0.8.1
     permissions:
       contents: read
       security-events: write # SARIF golangci-lint в code scanning
@@ -31,7 +31,7 @@ jobs:
   # модуль, чтобы сгенерированный код примера и protoc-плагины не попали в go.mod библиотеки.
   examples:
     name: examples
-    uses: a1exv1/go-platform-ci/.github/workflows/go-library.yml@v0.8.0
+    uses: a1exv1/go-platform-ci/.github/workflows/go-library.yml@v0.8.1
     with:
       working-directory: examples
       artifact-prefix: examples-
