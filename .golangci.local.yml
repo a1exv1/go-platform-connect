@@ -1,0 +1,34 @@
+# Локальная часть конфига golangci-lint: task lint-config дописывает её к эталону, встроенному
+# в platform-ci (слои hygiene и golden-path), и собирает .golangci.yml (не коммитится).
+# Правила depguard — прямые импорты connectx; имена с префиксом local-. Транзитивный граф
+# проверяет internal/archtest.
+linters:
+  settings:
+    depguard:
+      rules:
+        local-connectx:
+          list-mode: lax
+          files:
+            - "$all"
+            - "!$test"
+          deny:
+            - pkg: connectrpc.com/connect$
+              desc: используется только connect-go v2 (connectrpc.com/connect/v2)
+            - pkg: connectrpc.com/otelconnect
+              desc: не зависимость модуля, рецепт в README
+            - pkg: connectrpc.com/validate
+              desc: не зависимость модуля, рецепт в README
+            - pkg: connectrpc.com/vanguard
+              desc: не зависимость модуля (alpha, тянет gRPC), рецепт в README ядра
+            - pkg: google.golang.org/grpc
+              desc: gRPC обслуживает connect-go, grpc-go в графе библиотек запрещён
+            - pkg: go.opentelemetry.io/otel/sdk
+              desc: в библиотеке только OTel API; SDK подключает сервис (и тесты)
+            - pkg: go.opentelemetry.io/contrib
+              desc: contrib разрешён только в otelx
+            - pkg: github.com/prometheus/client_golang
+              desc: метрики идут через OTel API, Prometheus-клиент только в otelx
+            - pkg: github.com/a1exv1/go-platform-otelx
+              desc: модули технологий не зависят друг от друга
+            - pkg: github.com/a1exv1/go-platform-pg
+              desc: модули технологий не зависят друг от друга

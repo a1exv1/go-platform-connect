@@ -1,0 +1,58 @@
+name: ci
+
+# CI библиотеки: проверки задаёт общий workflow go-platform-ci, команды — общий Taskfile.
+# Версия workflow должна совпадать с ?ref= в include Taskfile.yml (проверяет задача version-check);
+# Renovate поднимает их одним PR (группа go-platform-ci).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Еженедельный govulncheck на main: база уязвимостей пополняется без изменений кода.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  library:
+    name: library
+    uses: a1exv1/go-platform-ci/.github/workflows/go-library.yml@v0.5.0
+    permissions:
+      contents: read
+      security-events: write # SARIF golangci-lint в code scanning
+
+  # Модуль examples/: пример сервиса и тест полного цикла (условие выпуска). Отдельный
+  # модуль, чтобы сгенерированный код примера и protoc-плагины не попали в go.mod библиотеки.
+  examples:
+    name: examples
+    uses: a1exv1/go-platform-ci/.github/workflows/go-library.yml@v0.5.0
+    with:
+      working-directory: examples
+      artifact-prefix: examples-
+    permissions:
+      contents: read
+      security-events: write # SARIF golangci-lint в code scanning
+
+  # Единственная обязательная проверка для защиты main: падает, если одна из задач выше упала
+  # или отменена. skipped допустим: по расписанию выполняется только vuln.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [library, examples]
+    runs-on: ubuntu-26.04
+    permissions: {}
+    steps:
+      - name: check results
+        env:
+          LIBRARY: ${{ needs.library.result }}
+          EXAMPLES: ${{ needs.examples.result }}
+        run: |
+          for r in "$LIBRARY" "$EXAMPLES"; do
+            test "$r" = success || test "$r" = skipped || exit 1
+          done
