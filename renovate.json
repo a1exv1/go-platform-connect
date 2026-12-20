@@ -1,4 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>a1exv1/go-platform-ci//renovate/library#v0.8.0"]
+  "extends": ["github>a1exv1/go-platform-ci//renovate/library#v0.8.1"]
 }
