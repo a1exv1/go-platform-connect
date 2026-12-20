@@ -1,0 +1,10 @@
+# Модуль proto примера. Генерация: task generate.
+version: v2
+modules:
+  - path: testdata/proto
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - WIRE_JSON

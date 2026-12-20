@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package example.v1;
+
+// OrdersService — сервис примера: унарные процедуры и серверный стрим по
+// Connect, gRPC и gRPC-Web через адаптер connectx.
+service OrdersService {
+  // GetOrder возвращает заказ. Без побочных эффектов: Connect принимает GET.
+  // Неизвестный заказ — доменная ошибка, которую переводит маппер сервиса.
+  rpc GetOrder(GetOrderRequest) returns (GetOrderResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // Slow отвечает, только когда тест его отпустит: при остановке унарный
+  // вызов дорабатывает.
+  rpc Slow(SlowRequest) returns (SlowResponse);
+
+  // WatchOrders — серверный стрим событий заказов. Живёт дольше WriteTimeout
+  // и завершается в начале остановки сервера.
+  rpc WatchOrders(WatchOrdersRequest) returns (stream WatchOrdersResponse);
+}
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message GetOrderResponse {
+  string id = 1;
+  string status = 2;
+  // Значение собственного пропагатора, извлечённое из заголовков запроса.
+  string tenant = 3;
+}
+
+message SlowRequest {}
+
+message SlowResponse {
+  string status = 1;
+}
+
+message WatchOrdersRequest {}
+
+message WatchOrdersResponse {
+  string id = 1;
+  string status = 2;
+}
