@@ -1,4 +1,4 @@
-# Модуль proto примера. Генерация: task generate.
+# Модуль proto примера. Генерация: task generate (go generate ./...).
 version: v2
 modules:
   - path: testdata/proto
