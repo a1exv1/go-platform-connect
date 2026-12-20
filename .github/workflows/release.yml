@@ -17,7 +17,7 @@ permissions: {}
 jobs:
   release:
     name: release
-    uses: a1exv1/go-platform-ci/.github/workflows/release.yml@v0.7.0
+    uses: a1exv1/go-platform-ci/.github/workflows/release.yml@v0.8.0
     permissions:
       contents: write # тег и Release (получает только задача publish)
       # read — результат CI на коммите; write требует задача publish (запуск CI по тегу для сервисов,
