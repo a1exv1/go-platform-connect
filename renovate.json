@@ -1,25 +1,4 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>a1exv1/go-platform-ci//renovate/library#v0.5.0"],
-  "semanticCommits": "enabled",
-  "ignorePaths": ["**/node_modules/**", "**/bower_components/**", "**/vendor/**"],
-  "packageRules": [
-    {
-      "description": "go.mod модуля examples/ — как go.mod библиотеки: только PR [SECURITY]",
-      "matchFileNames": ["examples/go.mod"],
-      "enabled": false
-    }
-  ],
-  "customManagers": [
-    {
-      "description": "Версия ci в include Taskfile модуля examples/: пресет ищет только корневой Taskfile; группа go-platform-ci поднимает оба ?ref= вместе с workflow",
-      "customType": "regex",
-      "managerFilePatterns": ["/^examples/Taskfile\\.ya?ml$/"],
-      "matchStrings": [
-        "https://github\\.com/(?<depName>a1exv1/go-platform-ci)\\.git//[\\w./-]+\\?ref=(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
-      ],
-      "datasourceTemplate": "github-tags",
-      "depTypeTemplate": "taskfile"
-    }
-  ]
+  "extends": ["github>a1exv1/go-platform-ci//renovate/library#v0.6.0"]
 }

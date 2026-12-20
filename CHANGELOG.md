@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### Изменено
+
+- Общий CI `go-platform-ci` поднят с `v0.5.0` до `v0.6.0`: линтер проверяет файлы с тегом `integration`, запрещён `http.DefaultServeMux`, `release-check` ждёт конца CI на коммите, итоговая задача `ci-ok` идёт на `ubuntu-slim`. Код модуля и `go.mod` это обновление не затрагивает.
+- Проверка уязвимостей по расписанию — ежедневно (было еженедельно), как в соглашениях платформы.
+- Renovate читает модуль `examples/` пресетом `go-platform-ci`: локальные обходы из `renovate.json` убраны. Свежесть `examples/gen/` проверяет `generate-check`: генерация запускается из `go:generate`.
+
+### Что сделать руками
+
+Ничего.
+
 ## [0.1.0] - 2026-12-20
 
 Первый выпуск. Требует Go 1.26, `github.com/a1exv1/go-platform-httpserver` v0.1.1, `github.com/a1exv1/go-platform-core` v0.5.0, `connectrpc.com/connect/v2` v2.2.0, `connectrpc.com/grpchealth/v2` v2.1.0. Решения — [спецификация](docs/superpowers/specs/2026-12-20-connect-design.md) и [ADR 0001–0002](docs/adr/).

@@ -1,4 +1,4 @@
-# Генерация кода примера: task generate. Плагины — локальные, из tool-директив go.mod
+# Генерация кода примера: task generate (go generate ./...). Плагины — локальные, из tool-директив go.mod
 # (версии закреплены там же).
 version: v2
 clean: true
